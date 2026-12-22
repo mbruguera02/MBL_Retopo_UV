@@ -28,6 +28,7 @@ from .common import RetopoError, components, dag_path, default_log, mesh_shape, 
 from mbl_engine import process as _process
 from mbl_engine import retopo as _core
 from mbl_engine import scale as _scale
+from mbl_engine.mesh import Mesh
 from mbl_engine.process import STALL_SECONDS  # noqa: F401
 from mbl_engine.process import _cpu_seconds  # noqa: F401
 from mbl_engine.repair import (  # noqa: F401  (núcleo del Motor MBL, sin Maya)
@@ -190,11 +191,18 @@ def face_pieces(transform):
     return sorted((group.tolist() for group in np.split(order, starts[1:])), key=len, reverse=True)
 
 
+# superficie / diagonal² mínima: por debajo polyRetopo se bloquea y no se puede cancelar (medido: 1e-3 termina, 1e-4 no)
+MIN_RELATIVE_AREA = 5e-4
+
+
 def delete_small_pieces(transform, min_ratio):
-    """Borra las piezas sueltas con menos de min_ratio de las caras (nunca la mayor). Devuelve cuántas."""
+    """Borra las piezas sueltas con menos de min_ratio de las caras y de la superficie (nunca la mayor): un cubo grande
+    de 6 caras no es un resto. Devuelve cuántas."""
     pieces = face_pieces(transform)
-    total = sum(len(p) for p in pieces)
-    small = [p for p in pieces[1:] if len(p) < total * min_ratio]
+    if len(pieces) < 2:
+        return 0
+    areas = Mesh(*mesh_arrays(transform)).face_areas
+    small = [p for p in pieces[1:] if len(p) < len(areas) * min_ratio and areas[p].sum() < areas.sum() * min_ratio]
     if small:
         cmds.delete(components(transform, "f", [f for p in small for f in p]))
     return len(small)
@@ -444,6 +452,9 @@ def _log_recommendation(transform, settings, log):
 def retopo(transform, settings, log=default_log, tick=None):
     """Retopologiza una malla con el motor elegido. Devuelve el transform nuevo; el original queda oculto."""
     mesh_shape(transform)
+    corners = np.array(cmds.exactWorldBoundingBox(transform + ".vtx[*]")).reshape(2, 3)
+    if cmds.polyEvaluate(transform, worldArea=True) <= MIN_RELATIVE_AREA * _scale.diagonal(corners) ** 2:
+        raise RetopoError("'{}' casi no tiene superficie (está aplastada en una línea o un punto).".format(short_name(transform)))
     if not settings.get("_symmetry_half"):
         _log_recommendation(transform, settings, log)
     settings = _resolve_guides_and_detail(transform, settings, log)

@@ -2,9 +2,12 @@
 """Crear mallas desde listas de puntos y caras, de forma que Ctrl+Z las quite (ver mbl_mesh_command)."""
 
 import os
+import sys
 
 import maya.api.OpenMaya as om
 import maya.cmds as cmds
+
+from .common import MBLError
 
 PLUGIN_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mbl_mesh_command.py")
 _pending = None
@@ -18,8 +21,19 @@ def take_pending():
 
 
 def _ensure_plugin():
-    if not cmds.pluginInfo(PLUGIN_PATH, query=True, loaded=True):
-        cmds.loadPlugin(PLUGIN_PATH, quiet=True)
+    if hasattr(cmds, "mblCreateMesh"):
+        return
+    path = PLUGIN_PATH
+    if sys.platform.startswith("win") and not path.isascii():
+        # Maya no carga plugins de Python con ñ o tildes en la ruta: se le da la ruta corta de Windows (8.3)
+        import ctypes
+        short = ctypes.create_unicode_buffer(32768)
+        if ctypes.windll.kernel32.GetShortPathNameW(path, short, len(short)):
+            path = short.value
+    cmds.loadPlugin(path, quiet=True)
+    if not hasattr(cmds, "mblCreateMesh"):
+        raise MBLError("Maya no ha podido cargar {}. Instala el plugin en una carpeta sin ñ ni tildes."
+                       .format(PLUGIN_PATH))
 
 
 def create_mesh(points, faces, name):

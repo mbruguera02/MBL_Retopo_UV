@@ -3,6 +3,13 @@
 Cada versión lleva su número en el título de la ventana (`MBL Retopo UV 1.0.1`) y en `mbl_retopo_uv/__init__.py`.
 Para actualizar: arrastra el `install.py` de la versión nueva a Maya (reemplaza la instalación anterior).
 
+## Sin publicar
+
+- **Piezas sueltas:** ya no desaparecen piezas grandes con pocas caras. Para ignorarlas tienen que ser pequeñas en caras y en superficie.
+- **El original no se toca:** «Todo» (limpieza + retopo) limpia una copia. «Limpiar» solo se salta las mallas con rig y avisa. La distancia de fusión de serie se reduce sola en modelos diminutos.
+- **Carpetas con ñ o tildes:** el plugin funciona instalado en ellas (Windows).
+- **Mallas sin superficie:** el retopo avisa en vez de quedarse colgado.
+
 ## 1.0.10 (9 de noviembre de 2026)
 
 - **Motor nativo con red de seguridad:** si deja más de un 2 % de quads al revés (tela fina, modelos muy complejos como la caballera), se descarta, se avisa y el retopo se hace con Maya. Antes entregaba una malla retorcida y con agujeros.

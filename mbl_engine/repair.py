@@ -8,6 +8,8 @@ Maya) para dejar su resultado en una malla limpia que Unfold3D acepte.
 
 import numpy as np
 
+from .mesh import Mesh
+
 
 def read_obj(path):
     """(posiciones, caras) de un OBJ; las caras usan índices desde 0."""
@@ -271,7 +273,7 @@ def _collapse_short_edges(points, faces):
     return _remove_degenerate([[find(v) for v in face] for face in faces])
 
 
-def _remove_small_pieces(faces, min_ratio):
+def _remove_small_pieces(points, faces, min_ratio):
     parent = {}
 
     def find(x):
@@ -290,9 +292,11 @@ def _remove_small_pieces(faces, min_ratio):
     for index, face in enumerate(faces):
         pieces.setdefault(find(face[0]), []).append(index)
     biggest = max(len(p) for p in pieces.values()) if pieces else 0
+    areas = Mesh(points, faces).face_areas
     keep = set()
     for piece in pieces.values():
-        if len(piece) == biggest or len(piece) >= len(faces) * min_ratio:
+        if (len(piece) == biggest or len(piece) >= len(faces) * min_ratio
+                or areas[piece].sum() >= areas.sum() * min_ratio):
             keep.update(piece)
     return [f for i, f in enumerate(faces) if i in keep], len(pieces) - len({find(faces[i][0]) for i in keep})
 
@@ -388,7 +392,7 @@ def repair_topology(points, faces, min_piece_ratio=0.01, max_hole_edges=60):
         report["bowties"] += len(points) - count
         if (len(points), len(faces), sum(len(f) for f in faces)) == signature:
             break
-    faces, report["pieces"] = _remove_small_pieces(faces, min_piece_ratio)
+    faces, report["pieces"] = _remove_small_pieces(points, faces, min_piece_ratio)
     if max_hole_edges > 0:
         points, faces, report["holes"] = _fill_holes(points, faces, max_hole_edges)
     report["faces_out"] = len(faces)

@@ -237,12 +237,14 @@ def vertex_pieces(mesh):
 
 def drop_small_pieces(mesh, min_ratio):
     """(Mesh sin las piezas sueltas pequeñas, cuántas quitó): se quedan la mayor (o las mayores, si empatan) y las que
-    tienen al menos min_ratio de las caras. Mismo criterio que repair._remove_small_pieces, sin listas de Python."""
+    tienen al menos min_ratio de las caras o de la superficie. Mismo criterio que repair._remove_small_pieces, sin listas de Python."""
     if not mesh.face_count:
         return mesh, 0
     first = mesh.face_vertices[mesh.face_starts]
     _, inverse, counts = np.unique(vertex_pieces(mesh)[first], return_inverse=True, return_counts=True)
-    keep_piece = (counts == counts.max()) | (counts >= mesh.face_count * min_ratio)
+    areas = np.bincount(inverse.ravel(), weights=mesh.face_areas)
+    keep_piece = ((counts == counts.max()) | (counts >= mesh.face_count * min_ratio)
+                  | (areas >= mesh.face_areas.sum() * min_ratio))
     if keep_piece.all():
         return mesh, 0
     keep = keep_piece[inverse.ravel()]

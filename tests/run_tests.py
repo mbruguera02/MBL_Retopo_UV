@@ -13,6 +13,7 @@ Variables opcionales:
 
 import math
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -381,6 +382,87 @@ def test_timers_and_cheap_cleanup():
     assert cleanup.has_history(dirty)
     cleanup.cleanup(dirty, dict(config.DEFAULTS), quiet_log)
     assert cmds.getAttr(dirty + ".translate")[0] == (0.0, 0.0, 0.0) and not cleanup.has_history(dirty)
+
+
+def world_points(mesh):
+    return retopo.mesh_arrays(mesh)[0]
+
+
+@test
+def test_all_steps_keep_the_original():
+    """Limpieza + retopo no tocan la malla original: ni su rig, ni sus vértices, ni su transformación."""
+    body = cmds.polyCylinder(name="body", radius=2, height=20, subdivisionsX=20, subdivisionsY=20)[0]
+    cmds.select(clear=True)
+    joints = [cmds.joint(position=(0, -10, 0)), cmds.joint(position=(0, 0, 0))]
+    skin = cmds.skinCluster(joints[0], joints[1], body)[0]
+    moved = cmds.polySphere(name="moved", constructionHistory=False)[0]
+    cmds.move(30, 2, 3, moved)
+    before = [world_points(body), world_points(moved)]
+    outcome = pipeline.run([body, moved], ["cleanup", "retopo"], base_settings(retopo_engine="maya", retopo_target_faces=400),
+                           quiet_log)
+    assert not outcome["errors"], outcome["errors"]
+    assert [r.split("|")[-1] for r in outcome["results"]] == ["body_retopo", "moved_retopo"], outcome["results"]
+    assert cmds.objExists(skin) and skin in cmds.listHistory(body), "se perdió el rig"
+    assert np.array_equal(before[0], world_points(body)) and np.array_equal(before[1], world_points(moved))
+    assert cmds.getAttr(moved + ".translate")[0] == (30.0, 2.0, 3.0)
+    assert not cmds.getAttr(body + ".visibility") and diagnostics.find_source(outcome["results"][0]) == "|body"
+    assert not cmds.ls("*_mblClean*"), cmds.ls("*_mblClean*")
+    # limpiar solo, sobre la malla con rig: avisa y no la toca
+    cleanup.cleanup(body, dict(config.DEFAULTS), quiet_log)
+    assert cmds.objExists(skin), "Limpiar borró el rig"
+
+
+@test
+def test_cleanup_keeps_tiny_models():
+    ball = cmds.polySphere(radius=0.01, subdivisionsX=40, subdivisionsY=30, constructionHistory=False)[0]
+    count = cmds.polyEvaluate(ball, vertex=True)
+    cleanup.cleanup(ball, dict(config.DEFAULTS), quiet_log)
+    assert cmds.polyEvaluate(ball, vertex=True) == count
+
+
+@test
+def test_big_low_poly_piece_is_kept_and_crumbs_are_not():
+    ball = cmds.polySphere(radius=10, subdivisionsX=60, subdivisionsY=40, constructionHistory=False)[0]
+    box = cmds.polyCube(width=8, height=8, depth=8, constructionHistory=False)[0]
+    cmds.move(20, 0, 0, box)
+    crumb = cmds.polyCube(width=0.2, height=0.2, depth=0.2, constructionHistory=False)[0]
+    cmds.move(0, 20, 0, crumb)
+    whole = cmds.polyUnite(ball, box, crumb, constructionHistory=False)[0]
+    arrays = retopo.mesh_arrays(whole)
+    assert retopo.delete_small_pieces(whole, 0.01) == 1
+    assert cmds.polyEvaluate(whole, shell=True) == 2
+    from mbl_engine import repair, retopo as engine
+    from mbl_engine.mesh import Mesh
+    assert engine.drop_small_pieces(Mesh(*arrays), 0.01)[1] == 1
+    assert repair._remove_small_pieces(arrays[0], arrays[1], 0.01)[1] == 1
+
+
+@test
+def test_flat_line_mesh_is_rejected():
+    line = cmds.polyPlane(width=10, height=10, subdivisionsX=5, subdivisionsY=5, constructionHistory=False)[0]
+    cmds.scale(1, 1, 1e-4, line + ".vtx[*]")
+    outcome = pipeline.run([line], ["cleanup", "retopo"], base_settings(retopo_engine="maya"), quiet_log)
+    assert outcome["errors"] and "superficie" in outcome["errors"][0][1], outcome
+
+
+@test
+def test_command_plugin_loads_from_a_folder_with_accents():
+    from mbl_retopo_uv import meshbuild
+    original = meshbuild.PLUGIN_PATH
+    folder = tempfile.mkdtemp(prefix="mbl_ñandú_")
+    try:
+        if hasattr(cmds, "mblCreateMesh"):
+            cmds.flushUndo()
+            cmds.unloadPlugin("mbl_mesh_command")
+        meshbuild.PLUGIN_PATH = shutil.copy(original, folder)
+        assert cmds.objExists(meshbuild.create_mesh([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [[0, 1, 2]], "tri"))
+    finally:
+        meshbuild.PLUGIN_PATH = original
+        cmds.file(new=True, force=True)
+        cmds.flushUndo()
+        if hasattr(cmds, "mblCreateMesh"):
+            cmds.unloadPlugin("mbl_mesh_command")
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 # ---------------------------------------------------------------- UVs

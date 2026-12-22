@@ -821,7 +821,7 @@ def test_drop_small_pieces_matches_the_reference_implementation():
         order = rng.permutation(len(faces))
         faces = [faces[i] for i in order]
         for ratio in (0.0, 0.05, 0.2, 0.5):
-            kept, removed = repair._remove_small_pieces([list(f) for f in faces], ratio)
+            kept, removed = repair._remove_small_pieces(points, [list(f) for f in faces], ratio)
             mesh, dropped = retopo.drop_small_pieces(Mesh(points, faces), ratio)
             assert mesh.faces() == kept and dropped == removed, (trial, ratio, dropped, removed)
     empty, none = retopo.drop_small_pieces(Mesh(np.zeros((0, 3)), []), 0.01)

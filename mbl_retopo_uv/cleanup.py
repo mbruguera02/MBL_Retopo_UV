@@ -4,6 +4,7 @@
 import maya.api.OpenMaya as om
 import maya.cmds as cmds
 
+from .config import DEFAULTS
 from .common import components, dag_path, default_log, flat_indices, mesh_shape, short_name
 
 # Etiquetas legibles de cada problema que detecta analyze()
@@ -133,6 +134,13 @@ def cleanup(transform, settings, log=default_log):
     shape = mesh_shape(transform)
     keep_history = not settings["cleanup_delete_history"]
 
+    deformers = [n for n in cmds.ls(cmds.listHistory(transform, pruneDagObjects=True) or [], type="geometryFilter") or []
+                 if cmds.nodeType(n) != "tweak"]
+    if deformers:
+        log("{}: tiene rig o deformadores ({}); no se limpia para no romperlos. Duplica la malla y limpia la copia."
+            .format(name, ", ".join(deformers)), "warning")
+        return analyze(transform)
+
     if settings["cleanup_delete_history"]:
         if has_history(transform):
             cmds.delete(transform, constructionHistory=True)
@@ -153,12 +161,17 @@ def cleanup(transform, settings, log=default_log):
 
     if settings["cleanup_merge"]:
         before = cmds.polyEvaluate(shape, vertex=True)
+        distance = settings["cleanup_merge_distance"]
+        if distance == DEFAULTS["cleanup_merge_distance"]:
+            # la de serie son unidades fijas: en un modelo diminuto fundiría el detalle. Tope: 1 % del lado medio de cara
+            side = (cmds.polyEvaluate(shape, worldArea=True) / max(cmds.polyEvaluate(shape, face=True), 1)) ** 0.5
+            distance = min(distance, 0.01 * side)
         # texture=False: no fusiona UVs, así se conservan las costuras que ya existan
-        cmds.polyMergeVertex(transform + ".vtx[*]", distance=settings["cleanup_merge_distance"],
+        cmds.polyMergeVertex(transform + ".vtx[*]", distance=distance,
                              texture=False, constructionHistory=keep_history)
         shape = mesh_shape(transform)
         merged = before - cmds.polyEvaluate(shape, vertex=True)
-        log("{}: {} vértices fusionados (distancia {}).".format(name, merged, settings["cleanup_merge_distance"]))
+        log("{}: {} vértices fusionados (distancia {:.3g}).".format(name, merged, distance))
 
     if settings["cleanup_conform_normals"]:
         # normalMode=2 es "Conform", el mismo valor que usa Mesh > Cleanup de Maya (polyCleanupArgList.mel)

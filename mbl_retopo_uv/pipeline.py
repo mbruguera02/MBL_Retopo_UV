@@ -11,7 +11,7 @@ import numpy as np
 
 from mbl_engine import duplicates
 
-from . import cleanup, diagnostics, retopo, status, uv
+from . import cleanup, diagnostics, guides, retopo, status, uv
 from .common import Cancelled, MBLError, default_log, format_duration, short_name
 
 STEPS = ("cleanup", "retopo", "uv")
@@ -159,6 +159,32 @@ def copy_result(source, done_result, matrix, log=default_log):
     return new
 
 
+def _working_copy(mesh):
+    """Copia sin hijos ni historial para limpiarla antes del retopo: el original no se toca."""
+    work = cmds.ls(cmds.duplicate(mesh, name=short_name(mesh) + "_mblClean", returnRootsOnly=True)[0], long=True)[0]
+    cmds.lockNode(work, lock=False)
+    children = cmds.listRelatives(work, children=True, type="transform", fullPath=True)
+    if children:
+        cmds.delete(children)
+    cmds.delete(work, constructionHistory=True)
+    curves = guides.guide_group(mesh)
+    if curves:
+        cmds.connectAttr(curves + ".message", work + "." + guides.GUIDES_ATTR, force=True)
+    return work
+
+
+def _adopt_result(mesh, result, log):
+    """El retopo hecho sobre la copia de trabajo pasa a ser el de `mesh`: nombre, enlace y original oculto."""
+    diagnostics.link_source(result, mesh)
+    try:
+        cmds.setAttr(mesh + ".visibility", 0)
+    except RuntimeError:
+        log("{}: no se pudo ocultar el original (visibilidad bloqueada o conectada).".format(short_name(mesh)), "warning")
+    uuid = cmds.ls(result, uuid=True)[0]
+    cmds.rename(result, short_name(mesh) + "_retopo")
+    return cmds.ls(uuid, long=True)[0]
+
+
 def run(meshes, steps, settings, log=default_log, progress=None, is_cancelled=None):
     """Procesa cada malla con los pasos pedidos (en orden limpieza -> retopo -> UVs).
 
@@ -251,6 +277,12 @@ def run(meshes, steps, settings, log=default_log, progress=None, is_cancelled=No
                 cmds.polyTransfer(result, uvSets=True, vertices=False, vertexColor=False, alternateObject=twin)
                 outcome["reports"][result]["uv"] = copy.deepcopy(outcome["reports"][twin]["uv"])
 
+    alias = None
+
+    def renamed(message, level="info"):
+        """log con el nombre del original en vez del de la copia de trabajo."""
+        log(message.replace(alias, short_name(mesh)), level)
+
     with undo_chunk(), viewport_paused():
         for mesh in meshes:
             current = mesh
@@ -263,20 +295,31 @@ def run(meshes, steps, settings, log=default_log, progress=None, is_cancelled=No
                     current, reports, timings = cloned
                     done += len(steps)
                 else:
-                    for step in steps:
-                        tick()
-                        if progress:
-                            progress(done, total, "{}: {}".format(short_name(current), STEP_LABELS[step]))
-                        log("{}: {} empieza.".format(short_name(current), STEP_LABELS[step]))
-                        step_began = time.time()
-                        if step == "cleanup":
-                            reports["cleanup"] = cleanup.cleanup(current, settings, log)
-                        elif step == "retopo":
-                            current = retopo.retopo(current, settings, log, tick)
-                        elif step == "uv":
-                            reports["uv"] = uv.unwrap(current, settings, log, tick)
-                        timings[step] = time.time() - step_began
-                        done += 1
+                    work = None
+                    try:
+                        for step in steps:
+                            tick()
+                            if progress:
+                                progress(done, total, "{}: {}".format(short_name(current), STEP_LABELS[step]))
+                            log("{}: {} empieza.".format(short_name(current), STEP_LABELS[step]))
+                            step_began = time.time()
+                            if step == "cleanup" and "retopo" in steps:
+                                work = _working_copy(mesh)
+                                alias = short_name(work)
+                                reports["cleanup"] = cleanup.cleanup(work, settings, renamed)
+                            elif step == "cleanup":
+                                reports["cleanup"] = cleanup.cleanup(current, settings, log)
+                            elif step == "retopo" and work:
+                                current = _adopt_result(mesh, retopo.retopo(work, settings, renamed, tick), log)
+                            elif step == "retopo":
+                                current = retopo.retopo(current, settings, log, tick)
+                            elif step == "uv":
+                                reports["uv"] = uv.unwrap(current, settings, log, tick)
+                            timings[step] = time.time() - step_began
+                            done += 1
+                    finally:
+                        if work and cmds.objExists(work):
+                            cmds.delete(work)
                     timings["total"] = time.time() - mesh_began
                     log("{}: {} ha tardado {} ({}).".format(
                         short_name(current), " + ".join(STEP_LABELS[s].lower() for s in steps),

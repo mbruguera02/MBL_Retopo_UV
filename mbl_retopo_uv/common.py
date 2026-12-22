@@ -60,7 +60,11 @@ def mesh_shape(transform):
         raise InvalidMeshError("'{}' no es una malla poligonal.".format(short_name(transform)))
     # OpenMaya: instantáneo. polyEvaluate recorría la malla entera y se llamaba decenas de veces
     # por proceso (0,7 s con 528.000 caras)
-    if om.MFnMesh(dag_path(shapes[0])).numPolygons == 0:
+    try:
+        polygons = om.MFnMesh(dag_path(shapes[0])).numPolygons
+    except ValueError:      # nodo de malla sin datos
+        polygons = 0
+    if polygons == 0:
         raise InvalidMeshError("'{}' no tiene caras.".format(short_name(transform)))
     return shapes[0]
 

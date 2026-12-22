@@ -8,6 +8,12 @@ Para actualizar: arrastra el `install.py` de la versión nueva a Maya (reemplaza
 - **Piezas sueltas:** ya no desaparecen piezas grandes con pocas caras. Para ignorarlas tienen que ser pequeñas en caras y en superficie.
 - **El original no se toca:** «Todo» (limpieza + retopo) limpia una copia. «Limpiar» solo se salta las mallas con rig y avisa. La distancia de fusión de serie se reduce sola en modelos diminutos.
 - **Carpetas con ñ o tildes:** el plugin funciona instalado en ellas (Windows).
+- **Caras hacia fuera** también si el original está girado o en espejo sin congelar.
+- **Guías:** «Usar curvas seleccionadas» trabaja con una copia; «Borrar guías» ya no borra tus curvas.
+- **Jerarquías:** ocultar el original ya no esconde a sus hijos ni sus retopos.
+- **UVs de superficies planas** en una sola isla, sin cortes de más.
+- **Booleanas:** las caras cóncavas ya no tapan el agujero al medir el error ni en el Motor MBL.
+- **Cancelar** (o un error) borra las mallas a medias. Mientras se procesa solo responde el botón Cancelar.
 - **Mallas sin superficie:** el retopo avisa en vez de quedarse colgado.
 
 ## 1.0.10 (9 de noviembre de 2026)

@@ -437,13 +437,11 @@ class RetopoUVWindow(QtWidgets.QDialog):
         scroll.setWidget(options)
 
         # botones
-        self.run_buttons = []
         buttons = QtWidgets.QGridLayout()
         all_button = QtWidgets.QPushButton("Todo: limpiar → retopo → UVs")
         all_button.setObjectName("primary")
         all_button.clicked.connect(lambda: self.run_steps(["cleanup", "retopo", "uv"]))
         buttons.addWidget(all_button, 0, 0, 1, 2)
-        self.run_buttons.append(all_button)
         self.cancel_button = QtWidgets.QPushButton("Cancelar")
         self.cancel_button.setEnabled(False)
         self.cancel_button.clicked.connect(self._request_cancel)
@@ -452,7 +450,6 @@ class RetopoUVWindow(QtWidgets.QDialog):
             button = QtWidgets.QPushButton(text)
             button.clicked.connect(lambda checked=False, s=steps: self.run_steps(s))
             buttons.addWidget(button, 1, column)
-            self.run_buttons.append(button)
 
         self.progress = QtWidgets.QProgressBar()
         self.progress.setRange(0, 1)
@@ -667,7 +664,7 @@ class RetopoUVWindow(QtWidgets.QDialog):
         source = diagnostics.find_source(mesh)
         if source and cmds.objExists(source):
             self.log("{} es un retopo: se usa su original, {}.".format(short_name(mesh), short_name(source)))
-            cmds.setAttr(source + ".visibility", 1)
+            retopo.set_original_visible(source, True)
             mesh = source
         return mesh
 
@@ -711,7 +708,7 @@ class RetopoUVWindow(QtWidgets.QDialog):
         if not mesh or not curves:
             self.log("Selecciona el modelo y una o varias curvas.", "warning")
             return
-        guides.add_curves(mesh, curves)
+        guides.add_curves(mesh, curves, copy=True)
         self.log("{}: {} curva(s) añadidas como guías.".format(short_name(mesh), len(curves)))
 
     def _clear_guides(self):
@@ -835,7 +832,9 @@ class RetopoUVWindow(QtWidgets.QDialog):
 
         self._running = True
         self._cancel_requested = False
-        for button in self.run_buttons:
+        # todos menos Cancelar: el proceso atiende clics mientras trabaja y otro botón podía cambiar la escena a medias
+        buttons = [b for b in self.findChildren(QtWidgets.QPushButton) if b is not self.cancel_button and b.isEnabled()]
+        for button in buttons:
             button.setEnabled(False)
         self.cancel_button.setEnabled(True)
         QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
@@ -849,7 +848,7 @@ class RetopoUVWindow(QtWidgets.QDialog):
             self.log(str(exc), "error")
         finally:
             QtWidgets.QApplication.restoreOverrideCursor()
-            for button in self.run_buttons:
+            for button in buttons:
                 button.setEnabled(True)
             self.cancel_button.setEnabled(False)
             self._running = False

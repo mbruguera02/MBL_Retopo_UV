@@ -693,6 +693,10 @@ def flat_regions(graph, faces, count, mask):
     return edges[region[a] != region[b]].tolist(), region
 
 
+# coseno mínimo entre cada cara y la dirección media de su isla para darla por plana
+FLAT_CHART = 0.999
+
+
 def split_big_charts(graph, seams, max_fraction):
     """Parte las islas con más de `max_fraction` del área en regiones casi planas. Devuelve (costuras, islas partidas)."""
     seams = set(seams) - graph.border
@@ -708,6 +712,10 @@ def split_big_charts(graph, seams, max_fraction):
         mask = graph.seam_mask(seams)
         added = set()
         for c in big.tolist():
+            normals = graph.face_normal[chart == c]
+            middle = normals.mean(axis=0)
+            if (normals @ middle).min() > FLAT_CHART * np.linalg.norm(middle):
+                continue        # ya es plana: partirla solo añade costuras y desaprovecha textura
             count = max(2, int(math.ceil(area[c] / (max_fraction * CHART_TARGET * total))))
             count = min(count, int(sizes[c] // CHART_MIN_FACES))
             if count < 2:

@@ -19,7 +19,7 @@ sys.path.insert(0, ROOT)
 
 from mbl_engine import process, resources  # noqa: E402
 from mbl_engine import retopo as core  # noqa: E402
-from mbl_engine.process import EngineError, MemoryLow  # noqa: E402
+from mbl_engine.process import EngineError, MemoryLow, _Stalled  # noqa: E402
 
 GB = 1024 ** 3
 TESTS = []
@@ -185,7 +185,7 @@ def test_best_retopo_warns_but_runs_when_memory_is_short():
 
     def fake_run(*args, **kwargs):
         calls.append(args)
-        raise EngineError("motor de prueba")
+        raise _Stalled("motor de prueba")
     saved = core._run_once, resources._memory_status
     core._run_once = fake_run
     resources._memory_status = lambda: (int(3 * GB), int(15.7 * GB))     # 3 GB libres de 15,7

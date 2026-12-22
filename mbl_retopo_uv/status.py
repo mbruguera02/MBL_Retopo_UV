@@ -104,6 +104,8 @@ def judge_report(transform, source=None):
     report = quality.report(mesh, original)
     if original is None:
         report["defects"]["new_holes"] = 0      # sin original no se sabe qué agujeros son nuevos
+    else:
+        report["defects"]["new_holes"] = max(len(mesh.boundary_loops()) - diagnostics.source_openings(transform, source), 0)
     return report, original is not None
 
 
@@ -185,7 +187,7 @@ def retopo_status(transform, source=None, stats=None):
 
     new_holes = judge_holes = 0
     if has_source:
-        new_holes = len(retopo.border_loops(transform)) - len(retopo.border_loops(source))
+        new_holes = len(retopo.border_loops(transform)) - diagnostics.source_openings(transform, source)
     if report and compared:
         judge_holes = report["defects"]["new_holes"]
     if new_holes > 0 or judge_holes:

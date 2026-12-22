@@ -10,6 +10,34 @@ se calcula la primera vez que se pide y se guarda.
 import numpy as np
 
 
+def _ear_clip(points, face, normal):
+    """Triángulos de una cara cóncava, o None si no se puede (cara degenerada o que se cruza)."""
+    drop = int(np.argmax(np.abs(normal)))
+    axes = [(drop + 1) % 3, (drop + 2) % 3]
+    flat = {v: points[v][axes] for v in face}
+    sign = 1.0 if normal[drop] > 0 else -1.0
+
+    def side(p, q, r):
+        return sign * ((q[0] - p[0]) * (r[..., 1] - p[1]) - (q[1] - p[1]) * (r[..., 0] - p[0]))
+
+    ring, out = list(face), []
+    while len(ring) > 3:
+        for i in range(len(ring)):
+            u, v, w = ring[i - 1], ring[i], ring[(i + 1) % len(ring)]
+            p, q, r = flat[u], flat[v], flat[w]
+            if side(p, q, r) <= 0:
+                continue
+            rest = np.array([flat[x] for x in ring if x not in (u, v, w)]).reshape(-1, 2)
+            if ((side(p, q, rest) >= 0) & (side(q, r, rest) >= 0) & (side(r, p, rest) >= 0)).any():
+                continue
+            out.append([u, v, w])
+            del ring[i]
+            break
+        else:
+            return None
+    return out + [ring]
+
+
 class Mesh(object):
     def __init__(self, points, faces):
         """points: N x 3. faces: lista de listas de índices, o (índices seguidos, nº de lados por cara)."""
@@ -196,7 +224,8 @@ class Mesh(object):
         return float(np.linalg.norm(high - low)) or 1.0
 
     def triangles(self):
-        """Triángulos en abanico de cada cara (T x 3) y la cara de la que sale cada uno."""
+        """Triángulos de cada cara (T x 3) y la cara de la que sale cada uno: en abanico, y las caras cóncavas (la que
+        rodea un agujero de una booleana) recortando orejas, porque el abanico taparía el hueco."""
         def build():
             tri_count = self.face_sizes - 2
             owner = np.repeat(np.arange(self.face_count), np.maximum(tri_count, 0))
@@ -207,5 +236,12 @@ class Mesh(object):
             tris = np.stack([self.face_vertices[first],
                              self.face_vertices[first + offsets + 1],
                              self.face_vertices[first + offsets + 2]], axis=1)
+            normals = self.face_normals_raw
+            a, b, c = self.points[tris[:, 0]], self.points[tris[:, 1]], self.points[tris[:, 2]]
+            folded = np.einsum("ij,ij->i", np.cross(b - a, c - a), normals[owner]) < 0
+            for f in np.unique(owner[folded]).tolist():
+                ears = _ear_clip(self.points, self.face(f).tolist(), normals[f])
+                if ears:
+                    tris[owner == f] = ears
             return tris, owner
         return self._cached("triangles", build)

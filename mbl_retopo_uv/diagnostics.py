@@ -23,11 +23,30 @@ POLE_COLORS = {
 
 # ------------------------------------------------------------------ enlace retopo -> original
 
+OPENINGS_ATTR = "mblSourceOpenings"
+
+
 def link_source(retopo_mesh, source):
     """Guarda en el retopo de qué malla sale (para que el diagnóstico la encuentre)."""
     if not cmds.attributeQuery(SOURCE_ATTR, node=retopo_mesh, exists=True):
         cmds.addAttr(retopo_mesh, longName=SOURCE_ATTR, attributeType="message")
     cmds.connectAttr(source + ".message", retopo_mesh + "." + SOURCE_ATTR, force=True)
+
+
+def save_openings(retopo_mesh, count):
+    """Guarda en el retopo cuántas aberturas tenía la malla de la que salió: «Todo» retopologiza una copia limpia y el
+    original puede tener agujeros que se tocan en un punto, que contarían como uno."""
+    if not cmds.attributeQuery(OPENINGS_ATTR, node=retopo_mesh, exists=True):
+        cmds.addAttr(retopo_mesh, longName=OPENINGS_ATTR, attributeType="long")
+    cmds.setAttr(retopo_mesh + "." + OPENINGS_ATTR, count)
+
+
+def source_openings(retopo_mesh, source):
+    """Aberturas de la malla original: las guardadas al hacer el retopo o, si no las hay, las de `source`."""
+    if cmds.attributeQuery(OPENINGS_ATTR, node=retopo_mesh, exists=True):
+        return cmds.getAttr(retopo_mesh + "." + OPENINGS_ATTR)
+    from .retopo import border_loops
+    return len(border_loops(source))
 
 
 def find_source(mesh):
@@ -109,7 +128,7 @@ def mesh_faces(transform):
 # ------------------------------------------------------------------ error de forma
 
 def _sample_points(transform, max_points):
-    """Vértices y centros de cara (en mundo), submuestreados de forma uniforme."""
+    """Vértices y centros de cara (de triángulo en las cóncavas) (en mundo), submuestreados de forma uniforme."""
     path = dag_path(mesh_shape(transform))
     fn = om.MFnMesh(path)
     # copia de cada punto: los elementos de un MPointArray son vistas del array, y si el array
@@ -118,7 +137,13 @@ def _sample_points(transform, max_points):
     points = [om.MPoint(p) for p in array]
     face_it = om.MItMeshPolygon(path)
     while not face_it.isDone():
-        points.append(face_it.center(om.MSpace.kWorld))
+        if face_it.isConvex():
+            points.append(face_it.center(om.MSpace.kWorld))
+        else:
+            # el centro de una cara en forma de C cae en el hueco, fuera de la superficie
+            corners = [om.MPoint(p) for p in face_it.getTriangles(om.MSpace.kWorld)[0]]
+            points.extend(om.MPoint(*[sum(p[k] for p in corners[i:i + 3]) / 3.0 for k in range(3)])
+                          for i in range(0, len(corners), 3))
         face_it.next()
     if len(points) > max_points:
         step = len(points) / float(max_points)

@@ -12,7 +12,10 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-EXE = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "engine", "build-core", "Release", "mbl_core.exe")
+# el recién compilado o, si no lo hay (clon limpio), el que se reparte con el plugin
+BUILT = os.path.join(ROOT, "engine", "build-core", "Release", "mbl_core.exe")
+EXE = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else BUILT if os.path.isfile(BUILT) else
+                      os.path.join(ROOT, "mbl_retopo_uv", "bin", "mbl_core.exe"))
 
 
 def write_obj(path, points, faces):

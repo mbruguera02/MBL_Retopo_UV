@@ -465,7 +465,104 @@ def test_command_plugin_loads_from_a_folder_with_accents():
         shutil.rmtree(folder, ignore_errors=True)
 
 
+@test
+def test_rotated_or_mirrored_original_keeps_faces_outward():
+    for engine in ("maya", "instant_meshes"):
+        for placement in (dict(rotation=(180, 0, 0)), dict(rotation=(90, 30, 0), scale=(1, 3, 0.5)), dict(scale=(-1, 1, 1))):
+            cmds.file(new=True, force=True)
+            ball = cmds.polySphere(radius=5, subdivisionsX=24, subdivisionsY=16, constructionHistory=False)[0]
+            cmds.xform(ball, **placement)
+            outcome = pipeline.run([ball], ["retopo"], base_settings(retopo_engine=engine, retopo_target_faces=400), quiet_log)
+            assert not outcome["errors"], outcome["errors"]
+            assert outward_fraction(outcome["results"][0]) > 0.99, (engine, placement, outward_fraction(outcome["results"][0]))
+
+
+@test
+def test_clear_guides_keeps_the_user_curves():
+    from mbl_retopo_uv import guides
+    ball = cmds.polySphere(constructionHistory=False)[0]
+    curve = cmds.curve(name="mine", point=[(1, 0, 0), (0.7, 0, 0.7), (0, 0, 1), (-1, 0, 0)])
+    guides.add_curves(ball, [curve], copy=True)
+    guides.add_curves(ball, guides.guide_curves(ball), copy=True)
+    assert len(guides.guide_curves(ball)) == 1
+    assert guides.clear_guides(ball) and cmds.objExists("|mine") and not guides.guide_curves(ball)
+
+
+@test
+def test_retopo_of_a_child_stays_visible():
+    ball = cmds.polySphere(name="parentBall", radius=5, constructionHistory=False)[0]
+    box = cmds.polyCube(name="childBox", width=20, constructionHistory=False)[0]
+    cmds.parent(box, ball)
+    outcome = pipeline.run(["|parentBall", "|parentBall|childBox"], ["retopo"],
+                           base_settings(retopo_engine="maya", retopo_target_faces=300), quiet_log)
+    assert not outcome["errors"], outcome["errors"]
+    shown = lambda node: om.MFnDagNode(retopo.dag_path(node)) and retopo.dag_path(node).isVisible()
+    assert all(shown(retopo.mesh_shape(r)) for r in outcome["results"]), outcome["results"]
+    assert not shown("|parentBall|parentBallShape") and not shown(retopo.mesh_shape("|parentBall|childBox"))
+    retopo.set_original_visible("|parentBall", True)
+    assert shown("|parentBall|parentBallShape")
+
+
+@test
+def test_cancel_leaves_no_half_made_meshes():
+    for limit in (1, 2, 4, 6):
+        cmds.file(new=True, force=True)
+        ball = cmds.polySphere(radius=5, constructionHistory=False)[0]
+        before, calls = set(cmds.ls(type="transform")), []
+        outcome = pipeline.run([ball], ["cleanup", "retopo"], base_settings(retopo_engine="maya", retopo_target_faces=300),
+                               quiet_log, is_cancelled=lambda: calls.append(1) or len(calls) > limit)
+        if not outcome["errors"]:
+            break
+        assert set(cmds.ls(type="transform")) == before and cmds.getAttr(ball + ".visibility"), (limit, cmds.ls(type="transform"))
+    assert limit > 1
+
+
+@test
+def test_touching_holes_are_not_reported_as_new():
+    """Dos agujeros que se tocan en un vértice: el retopo los separa y el semáforo no lo cuenta como un agujero nuevo."""
+    plane = cmds.polyPlane(width=20, height=20, subdivisionsX=20, subdivisionsY=20, constructionHistory=False)[0]
+    cmds.delete([plane + ".f[{}]".format(row * 20 + col) for a in (6, 9) for row in range(a, a + 3) for col in range(a, a + 3)])
+    assert cleanup.nonmanifold_counts(plane)[1] == 1
+    outcome = pipeline.run([plane], ["cleanup", "retopo"], base_settings(retopo_engine="maya", retopo_target_faces=1500), quiet_log)
+    result = outcome["results"][0]
+    assert status.judge_report(result, plane)[0]["defects"]["new_holes"] == 0
+    assert not any("gujero" in c["text"] for s in outcome["status"][result] for c in s["checks"] if c["level"] == 2), outcome["status"]
+
+
+@test
+def test_empty_mesh_has_a_clear_message():
+    node = cmds.listRelatives(cmds.createNode("mesh"), parent=True, fullPath=True)[0]
+    outcome = pipeline.run([node], ["retopo"], base_settings(), quiet_log)
+    assert "no tiene caras" in outcome["errors"][0][1], outcome["errors"]
+
+
+@test
+def test_boolean_hole_is_not_measured_as_error():
+    """Las caras cóncavas que rodean el agujero no lo tapan: ni en la medida de Maya ni en la del núcleo."""
+    from mbl_engine.mesh import Mesh
+    box = cmds.polyCube(width=10, height=10, depth=10)[0]
+    pipe = cmds.polyCylinder(radius=3, height=14, subdivisionsX=40)[0]
+    drilled = cmds.ls(cmds.polyCBoolOp(box, pipe, operation=2)[0])[0]
+    cmds.delete(drilled, constructionHistory=True)
+    source = Mesh(*retopo.mesh_arrays(drilled))
+    a, b, c = (source.points[source.triangles()[0][:, k]] for k in range(3))
+    area = 0.5 * np.linalg.norm(np.cross(b - a, c - a), axis=1).sum()
+    assert abs(area - cmds.polyEvaluate(drilled, worldArea=True)) < 1e-3, area
+    outcome = pipeline.run([drilled], ["cleanup", "retopo"], base_settings(retopo_engine="maya", retopo_target_faces=2000),
+                           quiet_log)
+    error = diagnostics.surface_error(drilled, outcome["results"][0])
+    assert error["max_percent"] < 5.0, error
+
+
 # ---------------------------------------------------------------- UVs
+
+@test
+def test_flat_plane_unfolds_in_one_island():
+    plane = cmds.polyPlane(width=20, height=20, subdivisionsX=45, subdivisionsY=45, constructionHistory=False)[0]
+    outcome = pipeline.run([plane], ["uv"], base_settings(uv_respect_existing=False), quiet_log)
+    report = outcome["reports"][outcome["results"][0]]["uv"]
+    assert report["shells"] == 1 and report["stretch"]["mean"] < 1.01, report
+
 
 @test
 def test_hard_edges_match_polySelectConstraint():
@@ -2137,6 +2234,15 @@ combo = window.widgets["retopo_engine"]
 assert [combo.itemData(i) for i in range(combo.count())] == ["maya", "auto", "mbl", "instant_meshes", "nativo"]
 assert "recomendado" in combo.itemText(0) and "experimental" in combo.itemText(combo.findData("mbl")), combo.itemText(0)
 assert "EXPERIMENTAL" in ui.ENGINE_NOTES["mbl"] and "Recomendado" in ui.ENGINE_NOTES["maya"]
+# mientras se procesa solo responde Cancelar
+def running(*args, **kwargs):
+    assert [b.text() for b in window.findChildren(QtWidgets.QPushButton) if b.isEnabled()] == ["Cancelar"]
+    return {"results": [], "errors": [], "status": {}}
+real = ui.selected_mesh_transforms, ui.pipeline.run
+ui.selected_mesh_transforms, ui.pipeline.run = lambda: ["|pieza"], running
+window.run_steps(["uv"])
+ui.selected_mesh_transforms, ui.pipeline.run = real
+assert sum(b.isEnabled() for b in window.findChildren(QtWidgets.QPushButton)) > 4 and not window.cancel_button.isEnabled()
 window.apply_settings(dict(config.DEFAULTS))
 assert window.collect_settings()["retopo_engine"] == "maya" and "Recomendado" in window.engine_note.text()
 for engine in ("auto", "mbl", "instant_meshes"):

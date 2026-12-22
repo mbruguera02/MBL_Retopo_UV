@@ -257,13 +257,16 @@ def faces_facing_away(source, target):
     source_path = dag_path(mesh_shape(source))
     intersector = om.MMeshIntersector()
     intersector.create(source_path.node(), source_path.inclusiveMatrix())
+    matrix = source_path.inclusiveMatrix()
     target_path = dag_path(mesh_shape(target))
     fn = om.MFnMesh(target_path)
+    # en una malla en espejo (escala negativa) el sentido de las caras en el mundo es el contrario al de su normal
+    mirrored = -1.0 if matrix.det4x4() * target_path.inclusiveMatrix().det4x4() < 0 else 1.0
     away = []
     face_it = om.MItMeshPolygon(target_path)
     while not face_it.isDone():
         closest = intersector.getClosestPoint(face_it.center(om.MSpace.kWorld))
-        if fn.getPolygonNormal(face_it.index(), om.MSpace.kWorld) * om.MVector(closest.normal) < 0:
+        if fn.getPolygonNormal(face_it.index(), om.MSpace.kWorld) * om.MVector(closest.normal).transformAsNormal(matrix) * mirrored < 0:
             away.append(face_it.index())
         face_it.next()
     return away
@@ -568,8 +571,7 @@ def _auto_with_mbl(transform, settings, log, tick):
     lines = []
     classic = _classic_retopo(transform, settings, lambda message, level="info": lines.append((message, level)), tick)
     try:
-        if cmds.getAttr(transform + ".visibility") is False:
-            cmds.setAttr(transform + ".visibility", 1)
+        set_original_visible(transform, True)
     except RuntimeError:
         pass
     mbl = None
@@ -593,7 +595,7 @@ def _auto_with_mbl(transform, settings, log, tick):
         for message, level in lines:
             log(message, level)
         try:
-            cmds.setAttr(transform + ".visibility", 0)
+            set_original_visible(transform, False)
         except RuntimeError:
             pass
     if short_name(keep) != name + "_retopo":
@@ -1180,6 +1182,19 @@ def _copy_materials(source, new):
     return len(groups)
 
 
+def set_original_visible(transform, visible):
+    """Oculta o muestra el original. Si tiene hijos se oculta solo su malla: ocultar el transform escondería también a los
+    hijos y a sus retopos."""
+    shape = mesh_shape(transform)
+    if visible:
+        cmds.setAttr(shape + ".visibility", 1)
+        cmds.setAttr(transform + ".visibility", 1)
+        return
+    shapes = cmds.listRelatives(transform, shapes=True, fullPath=True) or []
+    children = set(cmds.listRelatives(transform, children=True, fullPath=True) or []) - set(shapes)
+    cmds.setAttr((shape if children else transform) + ".visibility", 0)
+
+
 def _present(transform, new, settings, log, tick):
     """Aristas suaves, grupo/transformación/pivote/materiales del original, original oculto, enlace y diagnóstico."""
     name = short_name(transform)
@@ -1195,12 +1210,13 @@ def _present(transform, new, settings, log, tick):
             log("{}: {} materiales del original repartidos por zonas.".format(name, materials))
 
     try:
-        cmds.setAttr(transform + ".visibility", 0)
+        set_original_visible(transform, False)
     except RuntimeError:
         log("{}: no se pudo ocultar el original (visibilidad bloqueada o conectada).".format(name), "warning")
 
     from . import diagnostics
     diagnostics.link_source(new, transform)
+    diagnostics.save_openings(new, len(border_loops(transform)))
     faces = cmds.polyEvaluate(new, face=True)
     log("{}: retopo terminado -> {} ({} caras). Original oculto.".format(name, short_name(new), faces))
     if tick:

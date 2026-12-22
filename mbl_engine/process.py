@@ -18,8 +18,8 @@ class MemoryLow(EngineError):
     """Se ha detenido un motor porque el ordenador se quedaba sin memoria libre."""
 
 
-class _Stalled(Exception):
-    pass
+class _Stalled(EngineError):
+    """El motor lleva un rato sin consumir CPU: está bloqueado."""
 
 
 # Los motores corren con prioridad baja (Maya y el sistema siguen fluidos). Freno por memoria libre: solo si quien
@@ -127,7 +127,7 @@ def _run_once(command, destination, timeout, log_path, tick=None, label="Instant
                     if last_cpu is None or cpu - last_cpu > 0.05:
                         last_cpu, last_change = cpu, now
                     elif now - last_change > stall_seconds:
-                        raise _Stalled()
+                        raise _Stalled("{} se ha quedado bloqueado y se ha detenido.".format(label))
                 try:
                     process.wait(timeout=0.1)       # vuelve en cuanto el motor termina, en vez de dormir hasta 0,1 s de más
                 except subprocess.TimeoutExpired:

@@ -59,9 +59,13 @@ def guide_curves(transform):
                    if not cmds.getAttr(s + ".intermediateObject")})
 
 
-def add_curves(transform, curves):
-    """Mete curvas en el grupo de guías de la malla (amarillas, para distinguirlas)."""
+def add_curves(transform, curves, copy=False):
+    """Mete curvas en el grupo de guías de la malla (amarillas, para distinguirlas). Con copy, una copia: las curvas del
+    usuario se quedan donde están y «Borrar guías» no las borra."""
     group = guide_group(transform, create=True)
+    if copy:
+        used = set(guide_curves(transform))
+        curves = [cmds.duplicate(c, returnRootsOnly=True)[0] for c in cmds.ls(curves, long=True) if c not in used]
     added = []
     for curve in curves:
         curve = cmds.ls(curve, long=True)[0]

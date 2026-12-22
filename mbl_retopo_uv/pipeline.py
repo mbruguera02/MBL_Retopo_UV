@@ -147,7 +147,7 @@ def copy_result(source, done_result, matrix, log=default_log):
         if not retopo._copy_materials(source, new):
             cmds.sets(new, edit=True, forceElement="initialShadingGroup")
         try:
-            cmds.setAttr(source + ".visibility", 0)
+            retopo.set_original_visible(source, False)
         except RuntimeError:
             log("{}: no se pudo ocultar el original (visibilidad bloqueada o conectada).".format(name), "warning")
         diagnostics.link_source(new, source)
@@ -173,11 +173,24 @@ def _working_copy(mesh):
     return work
 
 
+def _discard_partial(mesh, current, before):
+    """Tras cancelar o fallar: borra las mallas a medias. Si el retopo ya estaba hecho se queda; si no, vuelve el original."""
+    keep = cmds.ls(current, uuid=True)
+    for uuid in set(cmds.ls(type="transform", uuid=True)) - before - set(keep):
+        if cmds.ls(uuid):
+            cmds.delete(cmds.ls(uuid, long=True))
+    if current == mesh:
+        try:
+            retopo.set_original_visible(mesh, True)
+        except (MBLError, RuntimeError):
+            pass
+
+
 def _adopt_result(mesh, result, log):
     """El retopo hecho sobre la copia de trabajo pasa a ser el de `mesh`: nombre, enlace y original oculto."""
     diagnostics.link_source(result, mesh)
     try:
-        cmds.setAttr(mesh + ".visibility", 0)
+        retopo.set_original_visible(mesh, False)
     except RuntimeError:
         log("{}: no se pudo ocultar el original (visibilidad bloqueada o conectada).".format(short_name(mesh)), "warning")
     uuid = cmds.ls(result, uuid=True)[0]
@@ -296,6 +309,7 @@ def run(meshes, steps, settings, log=default_log, progress=None, is_cancelled=No
                     done += len(steps)
                 else:
                     work = None
+                    before = set(cmds.ls(type="transform", uuid=True))
                     try:
                         for step in steps:
                             tick()
@@ -317,6 +331,9 @@ def run(meshes, steps, settings, log=default_log, progress=None, is_cancelled=No
                                 reports["uv"] = uv.unwrap(current, settings, log, tick)
                             timings[step] = time.time() - step_began
                             done += 1
+                    except Exception:
+                        _discard_partial(mesh, current, before)
+                        raise
                     finally:
                         if work and cmds.objExists(work):
                             cmds.delete(work)

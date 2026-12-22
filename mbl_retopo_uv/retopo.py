@@ -23,7 +23,7 @@ import maya.api.OpenMaya as om
 import maya.cmds as cmds
 import numpy as np
 
-from . import config, meshbuild
+from . import config, meshbuild, uv
 from .common import RetopoError, components, dag_path, default_log, mesh_shape, short_name
 from mbl_engine import process as _process
 from mbl_engine import retopo as _core
@@ -338,12 +338,17 @@ def _maya_engine(transform, settings, log, tick):
     target = int(settings["retopo_target_faces"])
     kwargs = {"topologyRegularity": MAYA_TOPOLOGY_REGULARITY}
     curves = settings.get("_guide_curves") or []
-    if curves:
+    crease = float(settings["retopo_crease_angle"])
+    if curves or crease:
         from . import guides
-        edges = guides.imprint(prepared, curves)
-        tag = guides.tag_edges(prepared, edges)
+        edges = set(guides.imprint(prepared, curves)) if curves else set()
+        hard = set(uv.hard_angle_edges(prepared, crease)) if crease else set()
+        tag = guides.tag_edges(prepared, sorted(edges | hard))
         if tag:
             kwargs.update(useFeatureTags=True, featureTags=tag)
+        if hard:
+            log("{}: {} aristas de canto vivo (>= {:g}°) que el retopo respeta.".format(name, len(hard), crease))
+        if tag and curves:
             log("{}: {} guía(s) de flujo marcadas sobre el modelo ({} aristas).".format(name, len(curves), len(edges)))
     log("{}: retopo de Maya (polyRetopo) con {} caras objetivo...".format(name, target))
     source_border = border_points(prepared)
@@ -366,14 +371,14 @@ def _maya_engine(transform, settings, log, tick):
             _scale_points(node, 1.0 / factor)
 
     try:
-        backup = cmds.duplicate(prepared)[0] if curves else None
+        backup = cmds.duplicate(prepared)[0] if "featureTags" in kwargs else None
         poly_retopo(prepared, **kwargs)
         if backup:
             # con guías polyRetopo es a veces inestable (esfera cortada: 400 caras pedidas -> 1.323):
             # si se dispara, se repite sin guías
             if cmds.polyEvaluate(prepared, face=True) > GUIDE_MAX_FACES_RATIO * target:
-                log("{}: con las guías salieron {} caras (pedidas {}); se repite sin guías. Prueba a "
-                    "simplificar los trazos.".format(name, cmds.polyEvaluate(prepared, face=True), target),
+                log("{}: con las guías o los cantos salieron {} caras (pedidas {}); se repite sin ellos. Prueba a "
+                    "pedir más caras o a simplificar los trazos.".format(name, cmds.polyEvaluate(prepared, face=True), target),
                     "warning")
                 cmds.delete(prepared)
                 prepared = backup
@@ -461,6 +466,9 @@ def retopo(transform, settings, log=default_log, tick=None):
     if not settings.get("_symmetry_half"):
         _log_recommendation(transform, settings, log)
     settings = _resolve_guides_and_detail(transform, settings, log)
+    if settings.get("uv_seam_style") == "hard_surface" and not settings["retopo_crease_angle"]:
+        # las UVs se van a cortar por los cantos: el retopo tiene que conservarlos
+        settings = dict(settings, retopo_crease_angle=uv.HARD_SURFACE_ANGLE)
     engine = settings.get("retopo_engine", "maya")
     if engine == "mbl":
         return _mbl_retopo(transform, settings, log, tick)

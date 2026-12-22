@@ -14,6 +14,7 @@ Un cambio solo se acepta si todas las islas siguen siendo discos (característic
 así se pueden desplegar sin solapes, igual que con los cortes originales.
 """
 
+import collections
 import heapq
 import math
 
@@ -117,6 +118,7 @@ class SeamGraph:
         node_keys = np.unique(face_id * nv + flat)
         self.corner_node = np.searchsorted(node_keys, face_id * nv + flat)
         self.corner_count = counts
+        self.corner_vertex = flat
         self.node_face = node_keys // nv
         ends_of = self.edge_ends[self.interior_edges]
         self.link_a = np.concatenate([np.searchsorted(node_keys, self.interior_first * nv + ends_of[:, k])
@@ -621,6 +623,95 @@ CHART_TARGET = 0.7
 CHART_MIN_FACES = 32
 
 
+def hard_surface_seams(transform, graph, angle):
+    """Costuras de un modelo hard surface: los cantos vivos que rodean una zona entera. Un canto que se queda a medias no
+    separa nada y no se corta."""
+    from .uv import _long_chains, hard_angle_edges
+    seams = set(_long_chains(transform, hard_angle_edges(transform, angle))) - graph.border
+    chart, _ = graph.charts(seams)
+    return {e for e in seams if chart[graph.edge_f[e][0]] != chart[graph.edge_f[e][1]]}
+
+
+def _flat_charts(graph, chart, count):
+    """(qué islas son planas, normal media de cada una)."""
+    mean = np.column_stack([np.bincount(chart, weights=graph.face_normal[:, k] * graph.face_area, minlength=count)
+                            for k in range(3)])
+    mean /= np.maximum(np.linalg.norm(mean, axis=1, keepdims=True), 1e-30)
+    worst = np.ones(count)
+    np.minimum.at(worst, chart, np.einsum("ij,ij->i", graph.face_normal, mean[chart]))
+    return worst >= FLAT_CHART, mean
+
+
+# una isla desenrollada cara a cara vale si sus aristas conservan su longitud (error medio): planos, tubos y conos
+UNROLL_MAX_ERROR = 0.03
+
+
+def unroll_charts(graph, seams):
+    """Desenrolla cada isla cara a cara, como un recortable. En un plano, un tubo o un cono es exacto; donde la superficie
+    tiene curvatura de verdad las caras no casan. Devuelve (UV de cada esquina de cara, qué islas han casado)."""
+    mask = graph.seam_mask(seams)
+    chart, count = graph.charts(seams)
+    corners = graph.points[graph.corner_vertex]
+    face_of = np.repeat(np.arange(graph.face_count), graph.corner_count)
+    first = np.cumsum(graph.corner_count) - graph.corner_count
+    # cada cara tumbada en su propio plano, en números complejos: girarla es multiplicar
+    side = corners[first + 1] - corners[first]
+    side -= np.einsum("ij,ij->i", side, graph.face_normal)[:, None] * graph.face_normal
+    side /= np.maximum(np.linalg.norm(side, axis=1, keepdims=True), 1e-30)
+    up = np.cross(graph.face_normal, side)
+    local = corners - graph.face_center[face_of]
+    flat = np.einsum("ij,ij->i", local, side[face_of]) + 1j * np.einsum("ij,ij->i", local, up[face_of])
+    where = [dict(zip(graph.corner_vertex[s:s + n].tolist(), flat[s:s + n].tolist()))
+             for s, n in zip(first.tolist(), graph.corner_count.tolist())]
+    neighbours = [[] for _ in range(graph.face_count)]
+    free = ~mask[graph.interior_edges]
+    for e, f, g in zip(graph.interior_edges[free].tolist(), graph.interior_first[free].tolist(),
+                       graph.interior_second[free].tolist()):
+        neighbours[f].append((e, g))
+        neighbours[g].append((e, f))
+    turn = np.ones(graph.face_count, dtype=complex)
+    move = np.zeros(graph.face_count, dtype=complex)
+    middle = np.column_stack([np.bincount(chart, weights=graph.face_center[:, k], minlength=count) for k in range(3)])
+    middle /= np.maximum(np.bincount(chart, minlength=count), 1)[:, None]
+    far = np.linalg.norm(graph.face_center - middle[chart], axis=1)
+    order = np.lexsort((far, chart))
+    starts = order[np.unique(chart[order], return_index=True)[1]].tolist()     # la cara más céntrica de cada isla
+    seen = set(starts)
+    queue = collections.deque(starts)
+    while queue:
+        f = queue.popleft()
+        for e, g in neighbours[f]:
+            if g in seen:
+                continue
+            seen.add(g)
+            a, b = graph.edge_v[e]
+            pa, pb = where[f][a] * turn[f] + move[f], where[f][b] * turn[f] + move[f]
+            step = (pb - pa) / ((where[g][b] - where[g][a]) or 1.0)
+            turn[g] = step / (abs(step) or 1.0)
+            move[g] = 0.5 * (pa + pb) - 0.5 * (where[g][a] + where[g][b]) * turn[g]
+            queue.append(g)
+    placed = flat * turn[face_of] + move[face_of]
+    # las esquinas que comparten punto UV se promedian; si la isla casa ya coincidían
+    keep = ~mask[graph.link_edge]
+    fan = _components(len(graph.node_face), graph.link_a[keep], graph.link_b[keep])[graph.corner_node]
+    total = np.maximum(np.bincount(fan), 1)
+    placed = (np.bincount(fan, weights=placed.real) / total + 1j * (np.bincount(fan, weights=placed.imag) / total))[fan]
+    following = np.arange(len(placed)) + 1
+    following[first + graph.corner_count - 1] = first
+    length = np.linalg.norm(corners[following] - corners, axis=1)
+    error = np.bincount(chart[face_of], weights=np.abs(np.abs(placed[following] - placed) - length), minlength=count)
+    fits = error <= UNROLL_MAX_ERROR * np.bincount(chart[face_of], weights=length, minlength=count)
+    return np.column_stack([placed.real, placed.imag]), fits
+
+
+def open_flat_rings(graph, seams):
+    """Quita los cortes que solo abren un anillo plano (una tapa con agujero): se despliega entero tal cual."""
+    chart, count = graph.charts(seams)
+    flat, _ = _flat_charts(graph, chart, count)
+    return {e for e in seams if e in graph.fixed or chart[graph.edge_f[e][0]] != chart[graph.edge_f[e][1]]
+            or not flat[chart[graph.edge_f[e][0]]]}
+
+
 def _grow_regions(neighbors, normals, seeds, proxies):
     """Crece las regiones a la vez desde sus semillas por el camino más barato entre caras. proxies: normal media de cada
     región, o None para distancia pura. Devuelve (región de cada cara, distancia a su semilla)."""
@@ -697,8 +788,9 @@ def flat_regions(graph, faces, count, mask):
 FLAT_CHART = 0.999
 
 
-def split_big_charts(graph, seams, max_fraction):
-    """Parte las islas con más de `max_fraction` del área en regiones casi planas. Devuelve (costuras, islas partidas)."""
+def split_big_charts(graph, seams, max_fraction, keep_unrollable=False):
+    """Parte las islas con más de `max_fraction` del área en regiones casi planas. Devuelve (costuras, islas partidas).
+    keep_unrollable: un plano o un tubo no se parten, por grandes que sean."""
     seams = set(seams) - graph.border
     total = float(graph.face_area.sum()) or 1.0
     split = 0
@@ -711,6 +803,8 @@ def split_big_charts(graph, seams, max_fraction):
             break
         mask = graph.seam_mask(seams)
         added = set()
+        if keep_unrollable:
+            big = big[~unroll_charts(graph, seams)[1][big]]
         for c in big.tolist():
             normals = graph.face_normal[chart == c]
             middle = normals.mean(axis=0)

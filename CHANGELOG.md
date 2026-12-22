@@ -12,6 +12,9 @@ Para actualizar: arrastra el `install.py` de la versión nueva a Maya (reemplaza
 - **Guías:** «Usar curvas seleccionadas» trabaja con una copia; «Borrar guías» ya no borra tus curvas.
 - **Jerarquías:** ocultar el original ya no esconde a sus hijos ni sus retopos.
 - **UVs de superficies planas** en una sola isla, sin cortes de más.
+- **Costuras «Hard surface (por los cantos)»:** una isla por cara plana, cilindros abiertos en rectángulos, tapas y anillos enteros y todo recto. El retopo respeta los cantos para que haya por dónde cortar.
+- **«Ángulo aristas duras»** también funciona con el motor de Maya.
+- **Costuras escondidas:** parte las islas que estiran demasiado. Para personajes va mejor con el retopo simétrico.
 - **UVs que no salían en verde:** el plugin las prueba otra vez cortando solo por los loops de la malla y se queda con lo mejor. Tarda más solo en esos casos.
 - **Booleanas:** las caras cóncavas ya no tapan el agujero al medir el error ni en el Motor MBL.
 - **Cancelar** (o un error) borra las mallas a medias. Mientras se procesa solo responde el botón Cancelar.

@@ -164,7 +164,8 @@ class RetopoUVWindow(QtWidgets.QDialog):
             "Con el Motor MBL, si la simetría deja más fallos en la costura que el retopo sin ella, el resultado "
             "sale sin simetría y se avisa en la ventana.")
         w["retopo_crease_angle"] = _spin(0.0, 180.0, 0.0, 5.0, 1, "°",
-                                         "Ángulo a partir del cual una arista se considera dura y se respeta. 0 = desactivado.")
+                                         "Ángulo a partir del cual una arista se considera dura y se respeta. 0 = desactivado "
+                                         "(con Costuras 'Hard surface' se usan 40°).")
         w["retopo_smooth"] = _spin(0, 20, 2, tip="Iteraciones de suavizado y reproyección de Instant Meshes.")
         w["retopo_pure_quads"] = _check("Solo quads (rosy 4 / posy 4)",
                                         "Desmarcado: malla mayoritariamente de quads con algún triángulo.")
@@ -317,10 +318,12 @@ class RetopoUVWindow(QtWidgets.QDialog):
         w["uv_seam_style"] = QtWidgets.QComboBox()
         w["uv_seam_style"].addItem("Máxima resolución", "resolution")
         w["uv_seam_style"].addItem("Costuras escondidas", "hidden")
+        w["uv_seam_style"].addItem("Hard surface (por los cantos)", "hard_surface")
         w["uv_seam_style"].setToolTip(
             "Máxima resolución: islas por partes, aprovechan al máximo la textura.\n"
             "Costuras escondidas: menos islas y costuras detrás y en huecos (axilas, entrepierna); "
-            "el modelo debe mirar a +Z. Aprovecha algo menos la textura.")
+            "el modelo debe mirar a +Z. Aprovecha algo menos la textura. En personajes, pon antes Simetría en Automática.\n"
+            "Hard surface: corta por los cantos vivos. Cada cara plana es una isla y los cilindros se abren en rectángulos.")
         w["uv_symmetric"] = _check("UVs simétricas",
                                    "Si el modelo es simétrico en X, cada isla de un lado tiene su gemela "
                                    "idéntica en el otro (brazo izquierdo y derecho).")

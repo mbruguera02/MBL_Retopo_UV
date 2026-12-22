@@ -116,6 +116,8 @@ def hard_angle_edges(transform, threshold_degrees):
     return result
 
 
+# estilo de costuras «hard surface»: se corta por los cantos que giran al menos esto
+HARD_SURFACE_ANGLE = 40.0
 # una cadena de aristas con ángulo agudo solo es un canto si mide al menos esta fracción de la diagonal del modelo
 HARD_CHAIN_MIN = 0.05
 
@@ -520,9 +522,9 @@ def orient_upright(transform):
     return turned
 
 
-def align_islands_to_loops(transform):
+def align_islands_to_loops(transform, by_border=False):
     """Gira cada isla lo justo (menos de 45°) para que sus loops vayan rectos en U y V: la cuadrícula se ve ordenada y las
-    islas encajan mejor. Devuelve cuántas se giraron."""
+    islas encajan mejor. by_border: manda el contorno de la isla, no sus loops. Devuelve cuántas se giraron."""
     fn = _mesh_fn(transform)
     if fn.numUVs() == 0:
         return 0
@@ -536,6 +538,10 @@ def align_islands_to_loops(transform):
     following = ids[first + (np.arange(len(ids)) - first + 1) % np.repeat(counts, counts)]
     du, dv = us[following] - us[ids], vs[following] - vs[ids]
     length = np.hypot(du, dv)
+    if by_border:
+        side = np.minimum(ids, following) * len(us) + np.maximum(ids, following)
+        _, inverse, uses = np.unique(side, return_inverse=True, return_counts=True)
+        length = np.where(uses[inverse] == 1, length, 0.0)
     angle = np.arctan2(dv, du)
     # cuatro veces el ángulo: una arista en U y otra en V cuentan como la misma dirección
     owner = shells[ids]
@@ -1105,10 +1111,29 @@ def seed_charts(transform, faces=None):
         old = np.column_stack([us, vs])
         old[used] = new[used]
         new = old
+    _write_uvs(transform, new)
+
+
+def _unroll_islands(transform, graph):
+    """Escribe el desarrollo exacto de planos y tubos (uv_seams.unroll_charts); el resto se queda como lo dejó Unfold3D."""
+    from .uv_seams import unroll_charts
+    fn = _mesh_fn(transform)
+    ids = np.asarray(fn.getAssignedUVs()[1], dtype=np.int64)
+    seams = uv_seam_edges(transform, graph)
+    new, fits = unroll_charts(graph, seams)
+    flat = np.repeat(fits[graph.charts(seams)[0]], graph.corner_count)
+    if len(ids) != len(new) or not flat.any():      # caras sin UVs: no hay correspondencia de esquinas
+        return
+    uvs = np.column_stack(fn.getUVs())
+    uvs[ids[flat]] = new[flat]
+    _write_uvs(transform, uvs)
+
+
+def _write_uvs(transform, uvs):
     # las UVs de una malla con historial no se pueden escribir directamente: se escriben en una copia y se pasan
     copy = cmds.ls(cmds.duplicate(transform, name="mblSeedTry")[0], long=True)[0]
     try:
-        _mesh_fn(copy).setUVs(om.MFloatArray(new[:, 0].tolist()), om.MFloatArray(new[:, 1].tolist()))
+        _mesh_fn(copy).setUVs(om.MFloatArray(uvs[:, 0].tolist()), om.MFloatArray(uvs[:, 1].tolist()))
         cmds.polyTransfer(transform, uvSets=True, vertices=False, vertexColor=False, alternateObject=copy)
     finally:
         cmds.delete(copy)
@@ -1119,8 +1144,9 @@ def _swap_seams(transform, current, wanted):
     proyección nueva dejaba un punto de partida tan arrugado que el unfold no lo deshacía)."""
     if current - wanted:
         cmds.polyMapSewMove(components(transform, "e", sorted(current - wanted)), constructionHistory=True)
-    if wanted - current:
-        cmds.polyMapCut(components(transform, "e", sorted(wanted - current)), constructionHistory=True)
+    if wanted:
+        # todas, no solo las nuevas: coser una arista a veces cierra también una vecina que debía seguir cortada
+        cmds.polyMapCut(components(transform, "e", sorted(wanted)), constructionHistory=True)
     fix_nonmanifold_uvs(transform)
 
 
@@ -1221,6 +1247,7 @@ def _unwrap(transform, settings, log, tick):
 
     existing = uv_seam_edges(transform) if has_uvs(transform) else []
     automatic = not (settings["uv_respect_existing"] and existing)
+    hard_surface = settings.get("uv_seam_style") == "hard_surface"
     if not automatic:
         log("{}: se respetan las {} costuras que ya tiene la malla.".format(name, len(existing)))
     else:
@@ -1244,6 +1271,15 @@ def _unwrap(transform, settings, log, tick):
         # Unfold3D a veces deja islas que no se pueden aplanar (un toro abierto por un solo tajo)
         from .uv_seams import fix_charts, optimize_seams, split_big_charts
         current = set(uv_seam_edges(transform, seam_graph()))
+        if hard_surface:
+            # los cantos son costuras fijas, como los bordes de material: ningún paso de después los mueve ni los cose
+            from .uv_seams import hard_surface_seams
+            cuts = hard_surface_seams(transform, seam_graph(), HARD_SURFACE_ANGLE)
+            seam_graph().fixed = frozenset(cuts | set(materials))
+            _swap_seams(transform, current, set(seam_graph().fixed))
+            current = set(seam_graph().fixed)
+            log("{}: hard surface: {} aristas de canto vivo (>= {:g}°) son costura.".format(
+                name, len(cuts), HARD_SURFACE_ANGLE))
         fixed = fix_charts(transform, current, seam_graph())
         if fixed:
             _swap_seams(transform, current, set(fixed[0]))
@@ -1253,7 +1289,7 @@ def _unwrap(transform, settings, log, tick):
         wanted = current
         # mallas del motor nativo: costuras solo por los loops (bordes rectos, islas de rejilla)
         loops = None
-        if settings.get("uv_loop_seams", settings.get("retopo_engine") == "nativo"):
+        if not hard_surface and settings.get("uv_loop_seams", settings.get("retopo_engine") == "nativo"):
             from .uv_seams import loop_seams
             loops = loop_seams(seam_graph())
             if loops is not None:
@@ -1265,10 +1301,12 @@ def _unwrap(transform, settings, log, tick):
         big_fraction = float(settings.get("uv_split_big_shells", 0.0)) * (1.75 - float(settings["uv_split_shells"]))
         if loops is not None:
             pass
-        elif settings["uv_split_shells"] > 0 and big_fraction > 0 and settings.get("uv_seam_style") != "hidden":
+        elif settings["uv_split_shells"] > 0 and big_fraction > 0 and settings.get("uv_seam_style") == "resolution":
             wanted, split = split_big_charts(seam_graph(), current, big_fraction)
             if split:
                 log("{}: {} isla(s) muy grandes partidas en zonas casi planas.".format(name, split))
+        elif hard_surface:
+            wanted, _split = split_big_charts(seam_graph(), current, big_fraction or 1.0, keep_unrollable=True)
         if settings.get("uv_tailor_seams", True) and loops is None:
             # antes de desplegar: esconde y endereza los cortes y cose las islas diminutas
             wanted, info = optimize_seams(transform, wanted, remove_exposed=(
@@ -1284,6 +1322,10 @@ def _unwrap(transform, settings, log, tick):
             _swap_seams(transform, current, wanted)
         if settings.get("uv_symmetric", True) and symmetric_seams(transform, seam_graph()):
             log("{}: costuras simétricas: cada isla de un lado tiene su gemela en el otro.".format(name))
+        if hard_surface:
+            from .uv_seams import open_flat_rings
+            current = set(uv_seam_edges(transform, seam_graph()))
+            _swap_seams(transform, current, open_flat_rings(seam_graph(), current))
         seed_charts(transform)
     symmetric = automatic and settings["uv_auto_seams"] and settings.get("uv_symmetric", True)
     hidden = automatic and settings["uv_auto_seams"] and settings.get("uv_seam_style") == "hidden"
@@ -1300,6 +1342,8 @@ def _unwrap(transform, settings, log, tick):
         if settings["uv_optimize_iterations"] > 0:
             cmds.u3dOptimize(target or mesh, iterations=int(settings["uv_optimize_iterations"]), power=1,
                              surfangle=1.0, borderintersection=1, triangleflip=1, mapsize=map_size, roomspace=pad)
+        if hard_surface:
+            _unroll_islands(mesh, seam_graph())
         flipped = fix_flipped_shells(mesh)
         if flipped:
             log("{}: {} isla(s) en espejo volteadas.".format(name, flipped))
@@ -1351,7 +1395,7 @@ def _unwrap(transform, settings, log, tick):
     # solapes ya medidos sin cambios posteriores (evita repetir polyUVOverlap)
     known_overlaps = unfold_and_split()
 
-    if automatic and settings["uv_auto_seams"] and settings["uv_split_shells"] > 0 and not hidden:
+    if automatic and settings["uv_auto_seams"] and settings["uv_split_shells"] > 0:
         # lo que sigue estirando pide más cortes: se parten solo esas islas y se despliegan solo ellas
         from .uv_seams import symmetrize_seams, split_stretched_charts
         for _ in range(REFINE_ROUNDS):
@@ -1388,7 +1432,7 @@ def _unwrap(transform, settings, log, tick):
                 seed_charts(transform, faces)
                 known_overlaps = unfold_and_split(transform, components(transform, "f", faces))
 
-    if automatic and settings["uv_auto_seams"] and settings["uv_split_shells"] > 0 and not hidden:
+    if automatic and settings["uv_auto_seams"] and settings["uv_split_shells"] > 0:
         # los restos pequeños que han quedado se cosen a su vecina
         from .uv_seams import clean_small_cuts
         current = set(uv_seam_edges(transform, seam_graph()))
@@ -1427,7 +1471,7 @@ def _unwrap(transform, settings, log, tick):
         turned = orient_upright(transform)
         if turned:
             log("{}: {} isla(s) puestas de pie (el arriba del modelo, arriba en la textura).".format(name, turned))
-        aligned = align_islands_to_loops(transform)
+        aligned = align_islands_to_loops(transform, by_border=hard_surface)
         if aligned:
             log("{}: {} isla(s) con sus loops alineados a los ejes de la textura.".format(name, aligned))
     if settings["uv_udim"]:
@@ -1475,7 +1519,7 @@ def _better_by_loops(transform, settings, report, log, tick):
     from . import status
     from .uv_seams import LOOP_MIN_QUADS
     by_loops = settings.get("uv_loop_seams", settings.get("retopo_engine") == "nativo")
-    if (not report["automatic"] or by_loops or settings["uv_udim"]
+    if (not report["automatic"] or by_loops or settings.get("uv_seam_style") == "hard_surface" or settings["uv_udim"]
             or np.mean(np.asarray(_mesh_fn(transform).getVertices()[0]) == 4) < LOOP_MIN_QUADS):
         return report
 

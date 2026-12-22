@@ -580,6 +580,38 @@ def test_poor_uvs_are_retried_along_the_loops():
         uv._unwrap = real
 
 
+def make_holed_plate():
+    plate = cmds.polyCube(width=12, height=2, depth=8, subdivisionsX=6, subdivisionsZ=4, constructionHistory=False)[0]
+    for x in (-3, 3):
+        hole = cmds.polyCylinder(radius=1.5, height=6, subdivisionsX=24)[0]
+        cmds.move(x, 0, 0, hole)
+        plate = cmds.polyCBoolOp(plate, hole, operation=2)[0]
+    cmds.delete(plate, constructionHistory=True)
+    return plate
+
+
+def make_pipe():
+    pipe = cmds.polyPipe(radius=5, height=8, thickness=1.5, subdivisionsAxis=32)[0]
+    cmds.delete(pipe, constructionHistory=True)
+    return pipe
+
+
+@test
+def test_hard_surface_seams_follow_the_edges():
+    """Estilo hard surface: una isla por cara plana o tubo (la tapa con agujeros, entera), sin estirar ni solapar, tanto en
+    la malla tal cual como después del retopo, que tiene que respetar los cantos."""
+    for make, islands in ((make_holed_plate, 8), (make_pipe, 4)):
+        for steps in (["uv"], ["cleanup", "retopo", "uv"]):
+            cmds.file(new=True, force=True)
+            result = pipeline.run([make()], steps, base_settings(retopo_engine="maya", retopo_target_faces=2000,
+                                  uv_seam_style="hard_surface", uv_respect_existing=False), quiet_log)["results"][0]
+            report = uv.check(result)
+            stretch = uv.stretch(result)
+            assert report["shells"] == islands, (make.__name__, steps, report["shells"])
+            assert not report["overlapping_faces"] and not report["flipped_faces"], (make.__name__, steps, report)
+            assert stretch["mean"] < 1.02 and stretch["over_1_5_percent"] == 0, (make.__name__, steps, stretch)
+
+
 @test
 def test_empty_mesh_has_a_clear_message():
     node = cmds.listRelatives(cmds.createNode("mesh"), parent=True, fullPath=True)[0]

@@ -530,6 +530,57 @@ def test_touching_holes_are_not_reported_as_new():
 
 
 @test
+def test_poor_uvs_are_retried_along_the_loops():
+    """Esfera con dos agujeros que se tocan: las costuras normales dejan 2/3 de la textura vacía y se cambian por las de
+    los loops. Cancelar durante ese segundo intento cancela de verdad, y las costuras del usuario no se tocan."""
+    def holed():
+        cmds.file(new=True, force=True)
+        ball = cmds.polySphere(radius=10, subdivisionsX=60, subdivisionsY=40, constructionHistory=False)[0]
+        cmds.delete([ball + ".f[{}]".format(row * 60 + col) for a in (0, 5) for row in range(12 + a, 17 + a)
+                     for col in range(10 + a, 15 + a)])
+        return pipeline.run([ball], ["cleanup", "retopo"], base_settings(retopo_engine="maya", retopo_target_faces=2000),
+                            quiet_log)["results"][0]
+
+    real, tried = uv._unwrap, []
+
+    def poor_first(transform, settings, log, tick):
+        """La primera pasada sale mal aprovechada, sea cual sea la versión de Unfold3D."""
+        tried.append(bool(settings.get("uv_loop_seams")))
+        report = real(transform, settings, log, tick)
+        if not tried[-1]:
+            cmds.polyEditUV(transform + ".map[*]", scaleU=0.5, scaleV=0.5)
+            cmds.delete(transform, constructionHistory=True)
+        elif cancel:
+            raise Cancelled("cancelado")
+        return report
+
+    from mbl_retopo_uv.common import Cancelled
+    uv._unwrap = poor_first
+    try:
+        cancel = False
+        mesh, lines = holed(), []
+        report = uv.unwrap(mesh, base_settings(), lambda m, level="info": lines.append(m))
+        assert tried == [False, True] and any("por los loops" in m for m in lines), (tried, lines)
+        assert uv.uv_area(mesh) > 0.5 and not report["overlapping_faces"], (uv.uv_area(mesh), report)
+        assert report["shells"] == uv.check(mesh)["shells"]
+        cancel, mesh = True, holed()
+        try:
+            uv.unwrap(mesh, base_settings(), quiet_log)
+            raise AssertionError("no ha cancelado")
+        except Cancelled:
+            pass
+        assert not cmds.ls("mbl*Try*", "mblUVBackup*", type="transform"), cmds.ls("mbl*", type="transform")
+        # costuras del usuario: ni un segundo intento
+        cancel, mesh = False, holed()
+        cmds.polyAutoProjection(mesh + ".f[*]", constructionHistory=False)
+        del tried[:]
+        uv.unwrap(mesh, base_settings(uv_respect_existing=True), quiet_log)
+        assert tried == [False], tried
+    finally:
+        uv._unwrap = real
+
+
+@test
 def test_empty_mesh_has_a_clear_message():
     node = cmds.listRelatives(cmds.createNode("mesh"), parent=True, fullPath=True)[0]
     outcome = pipeline.run([node], ["retopo"], base_settings(), quiet_log)

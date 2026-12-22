@@ -1147,7 +1147,7 @@ def unwrap(transform, settings, log=default_log, tick=None):
     transforms_before = set(cmds.ls(type="transform", long=True))
     backup = _backup_uvs(transform)
     try:
-        return _unwrap(transform, settings, log, tick)
+        return _better_by_loops(transform, settings, _unwrap(transform, settings, log, tick), log, tick)
     except Exception as exc:
         _restore_uvs(transform, backup, transforms_before, log)
         if isinstance(exc, RuntimeError):
@@ -1465,7 +1465,44 @@ def _unwrap(transform, settings, log, tick):
     if report["crossing_tiles"]:
         log("{}: {} islas cruzan el borde de un UDIM.".format(name, len(report["crossing_tiles"])), "warning")
     report["texel_density"] = density
+    report["automatic"] = bool(automatic and settings["uv_auto_seams"] and not hidden)
     return report
+
+
+def _better_by_loops(transform, settings, report, log, tick):
+    """Si las UVs automáticas no salen en verde, prueba en una copia a cortar solo por los loops de la malla y se queda
+    con lo mejor. No se hace siempre: en mallas sin loops limpios sale peor. Devuelve el informe de las que quedan."""
+    from . import status
+    from .uv_seams import LOOP_MIN_QUADS
+    by_loops = settings.get("uv_loop_seams", settings.get("retopo_engine") == "nativo")
+    if (not report["automatic"] or by_loops or settings["uv_udim"]
+            or np.mean(np.asarray(_mesh_fn(transform).getVertices()[0]) == 4) < LOOP_MIN_QUADS):
+        return report
+
+    def score(mesh, result):
+        return status.uv_status(mesh, result)["level"], result["overlapping_faces"], -uv_area(mesh)
+
+    before = score(transform, report)
+    if before[0] == status.GREEN:
+        return report
+    copy = cmds.ls(cmds.duplicate(transform, name="mblLoopTry")[0], long=True)[0]
+    try:
+        other = _unwrap(copy, dict(settings, uv_loop_seams=True, uv_respect_existing=False), lambda *_: None, tick)
+        after = score(copy, other)
+        if after >= before:
+            return report
+        cmds.polyTransfer(transform, uvSets=True, vertices=False, vertexColor=False, alternateObject=copy)
+        cmds.bakePartialHistory(transform, prePostDeformers=True)
+        log("{}: costuras por los loops de la malla, que aquí salen mejor: textura aprovechada {:.0f}% -> {:.0f}%, "
+            "caras solapadas {} -> {}.".format(short_name(transform), -100.0 * before[2], -100.0 * after[2], before[1], after[1]))
+        return other
+    except RuntimeError as exc:
+        log("{}: el intento de cortar por los loops falló ({}); se quedan las UVs que había.".format(
+            short_name(transform), str(exc).strip()), "warning")
+        return report
+    finally:
+        if cmds.objExists(copy):
+            cmds.delete(copy)
 
 
 # ---------------------------------------------------------------- «Ver cuadrícula»
